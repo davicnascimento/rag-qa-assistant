@@ -1,0 +1,25 @@
+target-version = "py311"
+line-length = 100
+
+[lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "SIM", # flake8-simplify
+]
+ignore = [
+    "B008", # do not perform function calls in argument defaults (common in FastAPI)
+]
+
+[lint.isort]
+known-first-party = ["chatbot", "config", "entities", "routes", "services"]
+
+[format]
+quote-style = "double"
+indent-style = "space"
+docstring-code-format = true
