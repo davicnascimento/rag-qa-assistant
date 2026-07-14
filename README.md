@@ -1,118 +1,114 @@
 # Support Assistant — RAG + Tool Calling Chatbot
 
-A conversational assistant that answers product/service questions using Retrieval-Augmented Generation over a knowledge base of support articles, and can also call external tools (e.g. account lookups) when a request needs live data rather than static docs.
+Support Assistant answers telecom support questions using retrieval-augmented generation over forum articles and can call an external SIM service when a request needs live account data.
 
 ## Overview
 
 This project combines two capabilities behind a single conversational interface:
 
-1. **Knowledge base Q&A** — RAG over a set of support articles, so the assistant answers grounded in real documentation instead of hallucinating.
-2. **Live data retrieval via tool calling** — for requests that need account-specific or dynamic information (e.g. "what's my PIN?", "what's my order status?"), the assistant calls a backend service instead of relying on retrieved text.
+1. **Knowledge base Q&A** - chunked RAG over support articles, so the assistant answers grounded in real documentation instead of hallucinating.
+2. **Live data retrieval via tool calling** - for requests that need SIM-specific or dynamic information (for example PIN, PUK, or status), the assistant calls a backend service instead of relying on retrieved text.
 
-The assistant decides, per message, whether to answer from the knowledge base, call a tool, or both — based on intent and conversation history.
+The assistant decides per message whether to answer from the knowledge base, call a tool, or do both based on intent and conversation history.
+
+## UI Preview
+
+![Support Assistant UI](chatbot/images/ui.png)
 
 ## Architecture
 
-```
-frontend (Streamlit)
+```text
+User question
         │
         ▼
 FastAPI /chat endpoint
         │
-        ├── Routing layer  ──►  decides: RAG lookup, tool call, or plain chat
+        ├── Retrieval pipeline
+        │     ├── Load forum articles from CSV
+        │     ├── Clean text and split into overlapping chunks
+        │     ├── Embed chunks with SentenceTransformer
+        │     └── Store/search chunk vectors with FAISS
         │
-        ├── RAG pipeline
-        │     ├── Ingestion: HTML stripped from raw articles, chunked, embedded
-        │     ├── Vector store: FAISS
-        │     └── Retrieval: top-k chunks → passed to LLM as context
+        ├── Tool calling
+        │     └── Calls the SIM service when the user asks for PIN, PUK, status, or owner data
         │
-        ├── Tool: account/credential lookup
-        │     └── Calls backend REST API, formats input, handles not-found cases
-        │
-        └── LLM: Groq (llama-3.3-70b-versatile)
-              └── Given a tool-calling schema + RAG context injection
+        └── LLM orchestration
+              └── Groq model receives conversation history, retrieved chunks, and optional tool results
 ```
 
 ## Design decisions
 
 - **Framework:** Python + FastAPI for the backend.
-- **LLM provider:** [Groq](https://groq.com), using `llama-3.3-70b-versatile` — chosen for its strong tool/function-calling support (needed to route between the RAG knowledge base and the account-lookup tool) and very fast inference on the free tier.
-- **Retrieval strategy:** [Describe: chunk size/overlap, embedding model, top-k, any re-ranking.]
-- **Categorization:** [Describe how you grouped/labeled articles for better retrieval, if applicable.]
-- **Tool calling:** Used the LLM's native tool-calling rather than keyword triggers, so it can recognize intent even when phrased naturally (e.g. "I'm locked out of my account") and extract the needed identifiers from context.
-- **Conversation history:** [Describe how history is used — passed directly to the LLM, summarized, used to resolve follow-up references, etc.]
-- **Backend data layer:** [Describe how the tool's data is backed — mock dataset, database, external API.]
+- **LLM provider:** [Groq](https://groq.com), using `openai/gpt-oss-120b` by default in the current codebase.
+- **Retrieval strategy:** forum articles are cleaned, split into overlapping character chunks, embedded with `all-MiniLM-L6-v2`, and searched with FAISS using normalized vectors and inner product search.
+- **Categorization:** each chunk keeps the original article title and sub-category so the prompt can preserve source metadata.
+- **Tool calling:** the assistant uses the LLM's native tool-calling rather than keyword triggers, so it can recognize intent even when phrased naturally.
+- **Conversation history:** the last messages are passed directly to the LLM, trimmed to keep the prompt small.
+- **Backend data layer:** the knowledge base is a local CSV file and the live-data tool is backed by the external SIM service.
 
 ## Trade-offs & assumptions
 
-- [e.g. "No authentication on account lookups — in production this would require verifying the requester's identity before returning sensitive data."]
-- [e.g. "Used a lightweight in-memory vector store rather than a managed vector DB, given the small dataset size."]
-- [e.g. "Assumed a 1:1 mapping between identifier and record; didn't handle multi-account cases."]
+- The retrieval index is kept in memory at startup for simplicity.
+- FAISS is used locally rather than a managed vector database because the corpus is small and fixed.
+- Chunking is character-based right now; token-based chunking would be a later refinement if retrieval quality needs improvement.
+- The SIM service is assumed to be available when tool calls are needed.
 
 ## Project structure
 
-```
+```text
 .
-├── data/                  # knowledge base articles (CSV/JSON)
-├── service/                # backend API for live/tool data
-├── frontend/               # Streamlit chat UI
-└── chatbot/                # RAG + tool-calling assistant
-    ├── main.py              # FastAPI app, /chat endpoint
-    ├── rag/                 # ingestion, embedding, retrieval
-    └── tools/               # tool definitions + client
+├── chatbot/
+│   ├── main.py
+│   ├── services/
+│   │   ├── embeddings.py
+│   │   ├── context_retrieval.py
+│   │   ├── chat_service.py
+│   │   └── ...
+│   └── tests/
+├── sim-service/
+└── frontend/
 ```
 
 ## Setup & running locally
 
 ### Prerequisites
 
-This project uses [**uv**](https://docs.astral.sh/uv/) as the package manager. Install it once:
+This project uses [uv](https://docs.astral.sh/uv/) as the package manager.
+
+### 1. Configure the environment
+
+Create `chatbot/.env` with at least:
 
 ```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-You'll also need a free Groq API key (see below).
-
-### 1. Get a Groq API key
-
-1. Create a free account at [console.groq.com](https://console.groq.com) (Google or GitHub sign-in available).
-2. In the sidebar, go to **API Keys** → **Create API Key**, and copy it — it's only shown once.
-3. Add it to `chatbot/.env`:
-
-```bash
-# chatbot/.env
 GROQ_API_KEY=gsk_your_key_here
+GROQ_MODEL=openai/gpt-oss-120b
+SIM_SERVICE_URL=http://localhost:8001
 ```
 
-The key is loaded with [`python-dotenv`](https://pypi.org/project/python-dotenv/) at startup.
+### 2. Install dependencies
 
-### 2. Build the vector index (if not built on startup)
+From `chatbot/`:
 
 ```bash
-uv run python chatbot/rag/build_index.py
+uv sync
 ```
 
-### 3. Run everything
+### 3. Run the services
 
-Open three terminals:
+Open two or three terminals:
 
 ```bash
-# Terminal 1 — backend service (account/credential lookups)
-cd service && uv run uvicorn main:app --port 8001 --reload
+# Terminal 1 — SIM service
+cd sim-service && uv run uvicorn main:app --port 8001 --reload
 
 # Terminal 2 — chatbot backend
 cd chatbot && uv run uvicorn main:app --port 8000 --reload
 
-# Terminal 3 — frontend
+# Terminal 3 — frontend, if you want the UI
 cd frontend && uv run streamlit run app.py
 ```
 
-Then open the Streamlit URL printed in terminal 3 (typically `http://localhost:8501`).
-
-> **Note:** start the backend service and chatbot backend before opening the browser.
-
-The chatbot backend is available at `http://localhost:8000/chat`, and the Streamlit UI connects to it automatically.
+The chatbot backend is available at `http://localhost:8000/chat`.
 
 ## Development
 
@@ -121,38 +117,22 @@ The chatbot backend is available at `http://localhost:8000/chat`, and the Stream
 The project uses [Ruff](https://docs.astral.sh/ruff/) for linting and formatting, configured in `ruff.toml`.
 
 ```bash
-# Install ruff
 uv tool install ruff
-
-# Check linting
 uv tool run ruff check .
-
-# Auto-fix safe issues
 uv tool run ruff check --fix .
-
-# Format
 uv tool run ruff format .
 ```
 
-### Pre-commit hooks
-
-To run linting automatically on every commit:
-
-```bash
-pip install pre-commit
-pre-commit install
-```
-
-Hooks are defined in `.pre-commit-config.yaml`.
-
 ## Example interactions
 
-```
+```text
 User: What's included in the premium plan?
-Assistant: [RAG-grounded answer citing knowledge base content]
+Assistant: [RAG-grounded answer citing support article chunks]
 
-User: What's my account PIN?
+User: What's my SIM PIN?
 Assistant: [Tool-call result, e.g. "Your PIN is 1234."]
 ```
 
 ## Testing
+
+See [chatbot/tests/README.md](chatbot/tests/README.md) for test details.
